@@ -29,3 +29,6 @@ quarantine/
 .vscode/
 *.user
 Thumbs.db
+
+# DLL do WireGuardNT (baixada por scripts\fetch-wireguard-nt.ps1)
+app/src-tauri/bin/
