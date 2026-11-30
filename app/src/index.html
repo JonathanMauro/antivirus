@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>THUGAS KILL VIRUS</title>
+  <title>TKV Antivírus</title>
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -11,8 +12,8 @@
     <div class="brand">
       <img src="logo.png" alt="" class="brand-logo">
       <div>
-        <div class="brand-name">THUGAS</div>
-        <div class="brand-sub">KILL VIRUS</div>
+        <div class="brand-name">TKV</div>
+        <div class="brand-sub">ANTIVÍRUS</div>
       </div>
     </div>
 
@@ -49,6 +50,11 @@
       <div class="metric-row"><span>RAM do sistema</span><strong id="m-sys-mem">–</strong></div>
       <div class="meter"><div class="meter-fill alt" id="m-sys-mem-bar"></div></div>
     </div>
+    <button class="theme-toggle" id="theme-toggle" title="Alternar modo noturno">
+      <svg class="moon" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1"/></svg>
+      <svg class="sun" viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M2 13h2a1 1 0 0 0 0-2H2a1 1 0 0 0 0 2m18 0h2a1 1 0 0 0 0-2h-2a1 1 0 0 0 0 2M11 2v2a1 1 0 0 0 2 0V2a1 1 0 0 0-2 0m0 18v2a1 1 0 0 0 2 0v-2a1 1 0 0 0-2 0M5.99 4.58a1 1 0 0 0-1.41 1.41l1.06 1.06a1 1 0 0 0 1.41-1.41zm12.37 12.37a1 1 0 0 0-1.41 1.41l1.06 1.06a1 1 0 0 0 1.41-1.41zm1.06-10.96a1 1 0 0 0-1.41-1.41l-1.06 1.06a1 1 0 0 0 1.41 1.41zM7.05 18.36a1 1 0 0 0-1.41-1.41l-1.06 1.06a1 1 0 0 0 1.41 1.41z"/></svg>
+      <span id="theme-label">Modo noturno</span>
+    </button>
     <div class="version" id="version"></div>
   </aside>
 
@@ -96,9 +102,14 @@
           <div class="card-foot" id="c-yara-foot">padrões de detecção ativos</div>
         </div>
         <div class="card">
+          <div class="card-label">Inteligência artificial</div>
+          <div class="card-value" id="c-ml">–</div>
+          <div class="card-foot" id="c-ml-foot"></div>
+        </div>
+        <div class="card">
           <div class="card-label">Proteção em tempo real</div>
-          <div class="card-value muted">Em breve</div>
-          <div class="card-foot">prevista para a Fase 3</div>
+          <div class="card-value" id="c-rt"><span class="rt-dot"></span>–</div>
+          <div class="card-foot" id="c-rt-foot"></div>
         </div>
       </div>
     </section>
@@ -191,8 +202,22 @@
       <div class="panel settings">
         <label class="setting">
           <div>
+            <div class="setting-title">Proteção em tempo real</div>
+            <div class="setting-desc">Analisa na hora cada arquivo criado ou alterado em Downloads, Área de Trabalho, Documentos, Temp e Inicialização. Continua ativa com a janela fechada (ícone na bandeja).</div>
+          </div>
+          <input type="checkbox" class="switch" id="s-realtime">
+        </label>
+        <label class="setting">
+          <div>
+            <div class="setting-title">Iniciar com o Windows</div>
+            <div class="setting-desc">Abre o TKV minimizado na bandeja ao entrar no Windows, para a proteção em tempo real começar sozinha.</div>
+          </div>
+          <input type="checkbox" class="switch" id="s-autostart">
+        </label>
+        <label class="setting">
+          <div>
             <div class="setting-title">Isolar ameaças automaticamente</div>
-            <div class="setting-desc">Move para a quarentena apenas arquivos <strong>maliciosos</strong> (assinatura confirmada). Arquivos suspeitos são só relatados.</div>
+            <div class="setting-desc">Move para a quarentena apenas arquivos <strong>maliciosos</strong> (assinatura ou regra confirmada), inclusive os pegos em tempo real. Arquivos suspeitos são só relatados.</div>
           </div>
           <input type="checkbox" class="switch" id="s-auto-q">
         </label>
@@ -203,6 +228,16 @@
           </div>
           <input type="number" min="0" max="100000" class="input" id="s-max-size">
         </label>
+        <div class="setting">
+          <div>
+            <div class="setting-title">Aparência</div>
+            <div class="setting-desc">Modo claro (branco e azul) ou noturno (preto e azul). Aplicado na hora.</div>
+          </div>
+          <div class="segmented" id="s-theme">
+            <button type="button" data-theme-choice="light">Claro</button>
+            <button type="button" data-theme-choice="dark">Noturno</button>
+          </div>
+        </div>
         <div class="setting">
           <div>
             <div class="setting-title">Pasta de dados</div>

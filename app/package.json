@@ -1,8 +1,8 @@
 {
-  "name": "thugas-kill-virus-app",
+  "name": "tkv-app",
   "private": true,
   "version": "0.1.0",
-  "description": "Interface gráfica do THUGAS KILL VIRUS (Tauri).",
+  "description": "Interface gráfica do TKV (Tauri).",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",

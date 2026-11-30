@@ -1,6 +1,6 @@
 [package]
-name = "thugas-kill-virus"
-description = "THUGAS KILL VIRUS — aplicativo desktop"
+name = "tkv-app"
+description = "TKV — aplicativo desktop"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -10,8 +10,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tkv-core = { path = "../../crates/tkv-core" }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+winreg = "0.55"
 serde.workspace = true
 serde_json.workspace = true
 sysinfo = "0.33"

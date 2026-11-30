@@ -110,6 +110,26 @@ function scoreBadge(score) {
     h("div", { class: "score-label" }, "risco"));
 }
 
+// -------------------------------------------------------------------- tema
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  try { localStorage.setItem("tkv-theme", theme); } catch (_) { /* opcional */ }
+  $("theme-label").textContent = theme === "dark" ? "Modo claro" : "Modo noturno";
+  document.querySelectorAll("[data-theme-choice]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.themeChoice === theme));
+}
+
+$("theme-toggle").addEventListener("click", () =>
+  applyTheme(currentTheme() === "dark" ? "light" : "dark"));
+document.querySelectorAll("[data-theme-choice]").forEach((b) =>
+  b.addEventListener("click", () => applyTheme(b.dataset.themeChoice)));
+applyTheme(currentTheme());
+
 // --------------------------------------------------------------- navegação
 
 function showPage(name) {
@@ -138,7 +158,26 @@ async function refreshDashboard() {
     $("c-yara").textContent = s.yara_error ? "Erro" : s.yara_rules;
     $("c-yara-foot").textContent = s.yara_error || "padrões de detecção ativos";
     $("c-yara").classList.toggle("error-text", Boolean(s.yara_error));
+
+    $("c-ml").textContent = s.ml_error ? "Erro" : s.ml_active ? "Ativa" : "Inativa";
+    $("c-ml").classList.toggle("error-text", Boolean(s.ml_error));
+    $("c-ml").classList.toggle("muted", !s.ml_active && !s.ml_error);
+    $("c-ml-foot").textContent = s.ml_error
+      || (s.ml_active
+        ? `detecção de anomalias · ${s.ml_trained_on.toLocaleString("pt-BR")} executáveis de referência`
+        : "nenhum modelo instalado");
     $("c-quarantine").textContent = s.quarantined;
+
+    const rt = $("c-rt");
+    rt.replaceChildren(
+      h("span", { class: `rt-dot ${s.realtime_active ? "on" : ""}` }),
+      s.realtime_error ? "Erro" : s.realtime_active ? "Ativa" : "Desligada");
+    rt.classList.toggle("on", s.realtime_active);
+    rt.classList.toggle("error-text", Boolean(s.realtime_error));
+    $("c-rt-foot").textContent = s.realtime_error
+      || (s.realtime_active
+        ? `${s.realtime_folders} pastas monitoradas · ${s.realtime_files.toLocaleString("pt-BR")} arquivos analisados`
+        : "ative em Configurações");
 
     const badge = $("nav-q-badge");
     badge.textContent = s.quarantined;
@@ -157,20 +196,26 @@ async function refreshDashboard() {
     const hero = $("hero");
     const issues = last && last.detections > 0;
     const stale = !last || (Date.now() - new Date(last.finished_at)) > 7 * 86400e3;
-    hero.classList.toggle("warn", Boolean(issues || stale));
-    if (!last) {
-      $("hero-title").textContent = "Nenhuma verificação ainda";
-      $("hero-sub").textContent = "Execute uma verificação rápida para conhecer o estado do seu computador.";
-    } else if (issues) {
+    const unprotected = !s.realtime_active;
+    hero.classList.toggle("warn", Boolean(issues || (stale && unprotected)));
+    if (issues) {
       $("hero-title").textContent = "Atenção necessária";
       $("hero-sub").textContent =
         `A última verificação encontrou ${last.detections} item(ns). Revise os resultados no Histórico.`;
+    } else if (s.realtime_active) {
+      $("hero-title").textContent = "Seu computador está protegido";
+      $("hero-sub").textContent = last
+        ? "Proteção em tempo real ativa e nenhuma ameaça na última verificação."
+        : "Proteção em tempo real ativa. Faça uma verificação rápida para checar o que já está no disco.";
+    } else if (!last) {
+      $("hero-title").textContent = "Nenhuma verificação ainda";
+      $("hero-sub").textContent = "Execute uma verificação rápida para conhecer o estado do seu computador.";
     } else if (stale) {
       $("hero-title").textContent = "Verificação recomendada";
       $("hero-sub").textContent = "Faz mais de 7 dias desde a última verificação.";
     } else {
-      $("hero-title").textContent = "Seu computador está protegido";
-      $("hero-sub").textContent = "Nenhuma ameaça encontrada na última verificação.";
+      $("hero-title").textContent = "Nenhuma ameaça encontrada";
+      $("hero-sub").textContent = "A proteção em tempo real está desligada. Ative-a em Configurações.";
     }
   } catch (e) {
     toast(`Erro ao carregar status: ${e}`, true);
@@ -212,6 +257,16 @@ function setScanning(on) {
 listen("scan-progress", (event) => {
   $("scan-files").textContent = event.payload.files.toLocaleString("pt-BR");
   $("scan-current").textContent = event.payload.current;
+});
+
+listen("realtime-detection", (event) => {
+  const { detection: d, quarantined } = event.payload;
+  const name = d.path.split(/[\\/]/).pop();
+  toast(quarantined
+    ? `Proteção em tempo real: ${name} foi isolado (${d.threat_name || "ameaça"}).`
+    : `Proteção em tempo real: ${name} é ${VERDICT_LABEL[d.verdict].toLowerCase()} (risco ${d.risk_score}). Veja no Histórico.`,
+    true);
+  refreshDashboard();
 });
 
 async function startScan(kind) {
@@ -461,6 +516,8 @@ $("q-show-all").addEventListener("change", loadQuarantine);
 async function loadSettings() {
   try {
     const s = await invoke("get_settings");
+    $("s-realtime").checked = s.realtime;
+    $("s-autostart").checked = s.start_with_windows;
     $("s-auto-q").checked = s.auto_quarantine;
     $("s-max-size").value = s.max_file_size_mb;
     $("s-data-dir").textContent = s.data_dir;
@@ -476,8 +533,14 @@ $("btn-save-settings").addEventListener("click", async () => {
     return;
   }
   try {
-    await invoke("save_settings", { autoQuarantine: $("s-auto-q").checked, maxFileSizeMb: max });
+    await invoke("save_settings", {
+      autoQuarantine: $("s-auto-q").checked,
+      maxFileSizeMb: max,
+      realtime: $("s-realtime").checked,
+      startWithWindows: $("s-autostart").checked,
+    });
     toast("Configurações salvas.");
+    refreshDashboard();
   } catch (e) {
     toast(`Erro ao salvar: ${e}`, true);
   }
@@ -487,4 +550,8 @@ $("btn-save-settings").addEventListener("click", async () => {
 
 refreshDashboard();
 refreshMetrics();
-setInterval(refreshMetrics, 2000);
+// Com a janela escondida (bandeja), não atualiza nada.
+setInterval(() => { if (!document.hidden) refreshMetrics(); }, 2000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshDashboard();
+});

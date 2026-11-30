@@ -1,4 +1,4 @@
-//! `tkv` — linha de comando do THUGAS KILL VIRUS.
+//! `tkv` — linha de comando do TKV.
 //!
 //! Exemplos:
 //!   tkv scan C:\Users\voce\Downloads
@@ -11,7 +11,7 @@
 //!   tkv quarantine delete <id>
 //!   tkv hash arquivo.exe
 //!
-//! Dados (banco e quarentena) ficam em %LOCALAPPDATA%\ThugasKillVirus,
+//! Dados (banco e quarentena) ficam em %LOCALAPPDATA%\TKV,
 //! ou no diretório indicado por --data-dir.
 //!
 //! Códigos de saída: 0 = nada encontrado, 1 = ameaças/suspeitos, 2 = erro.
@@ -23,13 +23,14 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use tkv_core::analysis::analyze_file;
+use tkv_core::reader::{Content, TimedReader};
 use tkv_core::{
-    Database, Detection, Quarantine, ScanConfig, Scanner, SignatureDb, ThreatCategory, Verdict,
-    YaraRules,
+    AnomalyModel, Database, Detection, Quarantine, ScanConfig, Scanner, SignatureDb,
+    ThreatCategory, Verdict, YaraRules,
 };
 
 #[derive(Parser)]
-#[command(name = "tkv", version, about = "THUGAS KILL VIRUS — linha de comando")]
+#[command(name = "tkv", version, about = "TKV — linha de comando")]
 struct Cli {
     /// Diretório de dados (banco e quarentena)
     #[arg(long, global = true)]
@@ -51,6 +52,9 @@ enum Command {
         /// Pasta com regras YARA (padrão: rules\yara, se existir)
         #[arg(short, long)]
         rules: Option<PathBuf>,
+        /// Modelo de IA (padrão: models\anomaly_v1.json, se existir)
+        #[arg(short, long)]
+        model: Option<PathBuf>,
         /// Tamanho máximo de arquivo em MB (0 = sem limite)
         #[arg(long, default_value_t = 512)]
         max_size_mb: u64,
@@ -82,6 +86,21 @@ enum Command {
         /// Pasta com regras YARA (padrão: rules\yara, se existir)
         #[arg(short, long)]
         rules: Option<PathBuf>,
+        /// Modelo de IA (padrão: models\anomaly_v1.json, se existir)
+        #[arg(short, long)]
+        model: Option<PathBuf>,
+    },
+    /// Gera um CSV com os atributos de executáveis PE (dataset para treinar a IA)
+    Features {
+        /// Pastas ou arquivos de origem
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Arquivo CSV de saída
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Máximo de executáveis (0 = sem limite)
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
     },
 }
 
@@ -135,11 +154,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     let dir = data_dir(cli.data_dir);
     match cli.command {
         Command::Hash { file } => cmd_hash(&file),
-        Command::Inspect { file, rules } => cmd_inspect(&file, rules.as_deref()),
+        Command::Inspect { file, rules, model } => {
+            cmd_inspect(&file, rules.as_deref(), model.as_deref())
+        }
+        Command::Features {
+            paths,
+            output,
+            limit,
+        } => cmd_features(&paths, &output, limit),
         Command::Scan {
             path,
             signatures,
             rules,
+            model,
             max_size_mb,
             quarantine,
             json,
@@ -149,6 +176,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             ScanOptions {
                 signatures,
                 rules,
+                model,
                 max_size_mb,
                 quarantine,
                 json,
@@ -169,7 +197,80 @@ fn cmd_hash(file: &Path) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_inspect(file: &Path, rules: Option<&Path>) -> Result<ExitCode, String> {
+/// Escapa um campo CSV (RFC 4180).
+fn csv_field(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn cmd_features(paths: &[PathBuf], output: &Path, limit: usize) -> Result<ExitCode, String> {
+    use std::collections::HashSet;
+    use std::io::Write;
+
+    let file = std::fs::File::create(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    let mut out = std::io::BufWriter::new(file);
+    let header: Vec<&str> = ["path", "sha256"]
+        .into_iter()
+        .chain(tkv_core::features::FEATURE_NAMES)
+        .collect();
+    writeln!(out, "{}", header.join(",")).map_err(|e| e.to_string())?;
+
+    let reader = TimedReader::default();
+    let mut seen = HashSet::new();
+    let (mut written, mut visited, mut duplicates) = (0usize, 0usize, 0usize);
+    'outer: for root in paths {
+        for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if tkv_core::analysis::is_offline_placeholder(&meta) {
+                continue;
+            }
+            let size = meta.len();
+            if !(64..=tkv_core::scanner::DEEP_ANALYSIS_MAX).contains(&size) {
+                continue;
+            }
+            visited += 1;
+            if visited % 2000 == 0 {
+                eprintln!("  {visited} arquivos vistos, {written} executáveis gravados…");
+            }
+            // Leitura com tempo limite: alguns arquivos travam a E/S no Windows.
+            let Ok(Content::Bytes(data)) = reader.read(path, tkv_core::scanner::DEEP_ANALYSIS_MAX) else {
+                continue;
+            };
+            if !data.starts_with(b"MZ") {
+                continue;
+            }
+            let Some(pe) = tkv_core::pe::parse(&data) else { continue };
+            let facts = tkv_core::analysis::analyze_bytes(&data);
+            if !seen.insert(facts.sha256.clone()) {
+                duplicates += 1;
+                continue;
+            }
+            let values = tkv_core::features::extract(&facts, &pe);
+            let row: Vec<String> = [csv_field(&path.to_string_lossy()), facts.sha256]
+                .into_iter()
+                .chain(values.iter().map(|v| v.to_string()))
+                .collect();
+            writeln!(out, "{}", row.join(",")).map_err(|e| e.to_string())?;
+            written += 1;
+            if limit > 0 && written >= limit {
+                break 'outer;
+            }
+        }
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    println!(
+        "{written} executável(is) gravado(s) em {} ({duplicates} duplicado(s) ignorado(s), \
+         atributos v{})",
+        output.display(),
+        tkv_core::features::FEATURE_VERSION
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_inspect(file: &Path, rules: Option<&Path>, model: Option<&Path>) -> Result<ExitCode, String> {
     let data = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let facts = tkv_core::analysis::analyze_bytes(&data);
     println!("arquivo : {}", file.display());
@@ -204,7 +305,20 @@ fn cmd_inspect(file: &Path, rules: Option<&Path>) -> Result<ExitCode, String> {
         println!("\ncomeça com 'MZ', mas a estrutura PE é inválida");
     }
 
-    let scanner = build_scanner(None, rules, ScanConfig::default())?;
+    if let (Some(path), Some(pe)) = (
+        resolve_optional(model, r"models\anomaly_v1.json")?,
+        tkv_core::pe::parse(&data),
+    ) {
+        let m = AnomalyModel::load(&path).map_err(|e| e.to_string())?;
+        let (anomalous, score) = m.is_anomalous(&tkv_core::features::extract(&facts, &pe));
+        println!(
+            "\nIA: pontuação de anomalia {score:.4} (limiar {:.4}) -> {}",
+            m.threshold,
+            if anomalous { "ANÔMALO" } else { "normal" }
+        );
+    }
+
+    let scanner = build_scanner(None, rules, model, ScanConfig::default())?;
     let det = scanner.scan_bytes(
         file.file_name().and_then(|n| n.to_str()).unwrap_or(""),
         &data,
@@ -233,31 +347,40 @@ fn verdict_label(v: Verdict) -> &'static str {
 struct ScanOptions {
     signatures: Option<PathBuf>,
     rules: Option<PathBuf>,
+    model: Option<PathBuf>,
     max_size_mb: u64,
     quarantine: bool,
     json: bool,
 }
 
-/// Monta o scanner com assinaturas embutidas/extras e regras YARA.
+/// Resolve um arquivo/pasta opcional: valor explícito deve existir; sem valor,
+/// usa o padrão apenas se existir.
+fn resolve_optional(explicit: Option<&Path>, default: &str) -> Result<Option<PathBuf>, String> {
+    match explicit {
+        Some(p) if !p.exists() => Err(format!("'{}' não existe", p.display())),
+        Some(p) => Ok(Some(p.to_path_buf())),
+        None => Ok(Some(PathBuf::from(default)).filter(|p| p.exists())),
+    }
+}
+
+/// Monta o scanner com assinaturas, regras YARA e modelo de IA.
 fn build_scanner(
     signatures: Option<&Path>,
     rules: Option<&Path>,
+    model: Option<&Path>,
     config: ScanConfig,
 ) -> Result<Scanner, String> {
     let mut db = SignatureDb::with_builtin();
     if let Some(sig) = signatures {
         db.load_file(sig).map_err(|e| e.to_string())?;
     }
-    let scanner = Scanner::new(db, config);
+    let mut scanner = Scanner::new(db, config);
+    if let Some(path) = resolve_optional(model, r"models\anomaly_v1.json")? {
+        let m = AnomalyModel::load(&path).map_err(|e| e.to_string())?;
+        scanner = scanner.with_anomaly_model(Arc::new(m));
+    }
 
-    let rules_dir = match rules {
-        Some(dir) if !dir.is_dir() => {
-            return Err(format!("pasta de regras '{}' não existe", dir.display()))
-        }
-        Some(dir) => Some(dir.to_path_buf()),
-        None => Some(PathBuf::from(r"rules\yara")).filter(|d| d.is_dir()),
-    };
-    match rules_dir {
+    match resolve_optional(rules, r"rules\yara")? {
         Some(dir) => {
             let compiled = YaraRules::compile_dirs(&[dir]).map_err(|e| e.to_string())?;
             Ok(scanner.with_yara(Arc::new(compiled)))
@@ -274,6 +397,7 @@ fn cmd_scan(dir: &Path, path: &Path, opts: ScanOptions) -> Result<ExitCode, Stri
     let ScanOptions {
         signatures,
         rules,
+        model,
         max_size_mb,
         quarantine,
         json,
@@ -283,15 +407,21 @@ fn cmd_scan(dir: &Path, path: &Path, opts: ScanOptions) -> Result<ExitCode, Stri
         max_file_size: max_size_mb.saturating_mul(1024 * 1024),
         ..ScanConfig::default()
     };
-    let scanner = build_scanner(signatures.as_deref(), rules.as_deref(), config)?;
+    let scanner = build_scanner(
+        signatures.as_deref(),
+        rules.as_deref(),
+        model.as_deref(),
+        config,
+    )?;
     let target = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
 
     if !json {
         println!(
-            "THUGAS KILL VIRUS — verificando '{}' ({} assinaturas, {} regras YARA)\n",
+            "TKV — verificando '{}' ({} assinaturas, {} regras YARA, IA {})\n",
             target.display(),
             scanner.signatures().len(),
-            scanner.yara_rule_count()
+            scanner.yara_rule_count(),
+            if scanner.has_anomaly_model() { "ativa" } else { "inativa" }
         );
     }
 

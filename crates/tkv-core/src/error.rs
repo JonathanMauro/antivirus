@@ -24,6 +24,12 @@ pub enum Error {
     #[error("YARA: {0}")]
     Yara(String),
 
+    #[error("modelo de IA: {0}")]
+    Model(String),
+
+    #[error("proteção em tempo real: {0}")]
+    Realtime(String),
+
     #[error("o banco de dados foi criado por uma versão mais nova (esquema {0})")]
     UnsupportedSchema(i64),
 }
@@ -36,6 +42,11 @@ impl Error {
             path: path.into(),
             source,
         }
+    }
+
+    /// Leitura abandonada por tempo esgotado (ver [`crate::reader`]).
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::TimedOut)
     }
 
     pub fn quarantine(msg: impl Into<String>) -> Self {

@@ -1,6 +1,6 @@
 # Regras YARA
 
-O motor YARA-X do THUGAS KILL VIRUS compila estas regras. Cada arquivo `.yar` ou `.yara` vira um *namespace* com o nome do arquivo.
+O motor YARA-X do TKV compila estas regras. Cada arquivo `.yar` ou `.yara` vira um *namespace* com o nome do arquivo.
 
 | Arquivo | Conteúdo |
 |---|---|
@@ -24,7 +24,7 @@ Só marque `malicious = true` em regras de altíssima confiança. Nas demais, de
 
 ## Onde as regras são carregadas
 
-- **Aplicativo:** os arquivos desta pasta, incluídos no instalador, e mais `%LOCALAPPDATA%\ThugasKillVirus\rules\`, onde ficam as regras do usuário.
+- **Aplicativo:** os arquivos desta pasta, incluídos no instalador, e mais `%LOCALAPPDATA%\TKV\rules\`, onde ficam as regras do usuário.
 - **CLI:** a pasta passada em `--rules <DIR>`. Sem esse parâmetro, a CLI usa `rules\yara` no diretório atual.
 
 ## Boas práticas

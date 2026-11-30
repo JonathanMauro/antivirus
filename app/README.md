@@ -1,6 +1,6 @@
 # Interface gráfica (Tauri)
 
-Este é o aplicativo desktop do THUGAS KILL VIRUS. O frontend é feito em **HTML, CSS e JavaScript puros**, sem framework e sem bundler, para ficar o mais leve possível. O backend é escrito em Rust e usa o crate `tkv-core` diretamente.
+Este é o aplicativo desktop do TKV. O frontend é feito em **HTML, CSS e JavaScript puros**, sem framework e sem bundler, para ficar o mais leve possível. O backend é escrito em Rust e usa o crate `tkv-core` diretamente.
 
 ```
 app/

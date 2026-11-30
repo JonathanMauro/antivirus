@@ -1,6 +1,6 @@
 [package]
 name = "tkv-core"
-description = "Núcleo do THUGAS KILL VIRUS: hashing, assinaturas, heurística e scanner."
+description = "Núcleo do TKV: hashing, assinaturas, heurística e scanner."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 goblin.workspace = true
+notify = { version = "8", default-features = false }
 yara-x = { workspace = true, optional = true }
 
 [features]

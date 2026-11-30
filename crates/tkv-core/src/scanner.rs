@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use crate::analysis::{analyze_bytes, analyze_file, FileFacts};
+use crate::analysis::{analyze_bytes, is_offline_placeholder, FileFacts};
 use crate::classify::ThreatCategory;
+use crate::features;
 use crate::heuristics::{self, Indicator};
+use crate::ml::AnomalyModel;
 use crate::pe::{self, PeInfo};
+use crate::reader::{Content, TimedReader};
 use crate::signatures::SignatureDb;
 use crate::yara::YaraMatch;
 #[cfg(feature = "yara")]
@@ -66,6 +69,9 @@ pub struct ScanReport {
     pub files_scanned: u64,
     pub bytes_scanned: u64,
     pub skipped_too_large: u64,
+    /// Arquivos só na nuvem (OneDrive) ou offline, não lidos para não
+    /// forçar download nem travar a varredura.
+    pub skipped_offline: u64,
     /// Apenas arquivos com veredito diferente de `Clean`.
     pub detections: Vec<Detection>,
     pub errors: Vec<ScanError>,
@@ -101,11 +107,20 @@ impl Default for ScanConfig {
 /// o conteúdo em memória. Acima disso, apenas hash e cabeçalho.
 pub const DEEP_ANALYSIS_MAX: u64 = 64 * 1024 * 1024;
 
+/// Pontos somados ao Risk Score quando o modelo de IA aponta anomalia.
+/// Sinal complementar: sozinho não torna um arquivo suspeito (limite é 40).
+pub const ML_ANOMALY_SCORE: u8 = 20;
+
+/// Tempos esgotados de leitura na mesma pasta antes de pular o resto dela.
+const STALLED_DIR_LIMIT: u32 = 2;
+
 pub struct Scanner {
     db: SignatureDb,
     config: ScanConfig,
     #[cfg(feature = "yara")]
     yara: Option<Arc<YaraRules>>,
+    anomaly: Option<std::sync::Arc<AnomalyModel>>,
+    reader: TimedReader,
 }
 
 impl Scanner {
@@ -115,7 +130,19 @@ impl Scanner {
             config,
             #[cfg(feature = "yara")]
             yara: None,
+            anomaly: None,
+            reader: TimedReader::default(),
         }
+    }
+
+    /// Ativa o modelo de detecção de anomalias (IA).
+    pub fn with_anomaly_model(mut self, model: std::sync::Arc<AnomalyModel>) -> Self {
+        self.anomaly = Some(model);
+        self
+    }
+
+    pub fn has_anomaly_model(&self) -> bool {
+        self.anomaly.is_some()
     }
 
     /// Ativa as regras YARA neste scanner.
@@ -166,6 +193,18 @@ impl Scanner {
     ) -> Detection {
         let file_name = path.file_name().and_then(|n| n.to_str());
         let mut indicators = heuristics::evaluate(file_name, facts, pe);
+        if let (Some(model), Some(pe)) = (&self.anomaly, pe) {
+            let (anomalous, score) = model.is_anomalous(&features::extract(facts, pe));
+            if anomalous {
+                indicators.push(Indicator {
+                    id: "ml_anomaly",
+                    description: format!(
+                        "modelo de IA: estrutura atípica para um executável (anomalia {score:.2})"
+                    ),
+                    score: ML_ANOMALY_SCORE,
+                });
+            }
+        }
         for m in yara {
             indicators.push(Indicator {
                 id: "yara_rule",
@@ -235,17 +274,12 @@ impl Scanner {
         self.classify(path, &facts, pe.as_ref(), &yara)
     }
 
-    /// Analisa um único arquivo.
+    /// Analisa um único arquivo. A leitura tem tempo limite
+    /// ([`crate::reader::READ_TIMEOUT`]): um arquivo que trava a E/S vira erro.
     pub fn scan_file(&self, path: &Path) -> crate::Result<Detection> {
-        let size = std::fs::metadata(path)
-            .map_err(|e| crate::Error::io(path, e))?
-            .len();
-        if size <= DEEP_ANALYSIS_MAX {
-            let data = std::fs::read(path).map_err(|e| crate::Error::io(path, e))?;
-            Ok(self.analyze(path, &data))
-        } else {
-            let facts = analyze_file(path)?;
-            Ok(self.classify(path, &facts, None, &[]))
+        match self.reader.read(path, DEEP_ANALYSIS_MAX)? {
+            Content::Bytes(data) => Ok(self.analyze(path, &data)),
+            Content::Facts(facts) => Ok(self.classify(path, &facts, None, &[])),
         }
     }
 
@@ -288,8 +322,14 @@ impl Scanner {
     where
         F: FnMut(&Path) -> ControlFlow<()>,
     {
-        let walker = WalkDir::new(root).follow_links(self.config.follow_symlinks);
-        for entry in walker {
+        let mut walker = WalkDir::new(root)
+            .follow_links(self.config.follow_symlinks)
+            .into_iter();
+        // Pastas cujos arquivos travam ao abrir (ex.: C:\Windows\servicing\LCU,
+        // protegida pelo Windows Update): após STALLED_DIR_LIMIT tempos
+        // esgotados na mesma pasta, o restante dela é pulado.
+        let mut stalled: Option<(PathBuf, u32)> = None;
+        while let Some(entry) = walker.next() {
             let entry = match entry {
                 Ok(e) => e,
                 Err(err) => {
@@ -305,12 +345,14 @@ impl Scanner {
             }
             let path = entry.path();
 
-            if self.config.max_file_size > 0 {
-                if let Ok(meta) = entry.metadata() {
-                    if meta.len() > self.config.max_file_size {
-                        report.skipped_too_large += 1;
-                        continue;
-                    }
+            if let Ok(meta) = entry.metadata() {
+                if is_offline_placeholder(&meta) {
+                    report.skipped_offline += 1;
+                    continue;
+                }
+                if self.config.max_file_size > 0 && meta.len() > self.config.max_file_size {
+                    report.skipped_too_large += 1;
+                    continue;
                 }
             }
 
@@ -323,10 +365,29 @@ impl Scanner {
                         report.detections.push(det);
                     }
                 }
-                Err(err) => report.errors.push(ScanError {
-                    path: path.to_path_buf(),
-                    message: err.to_string(),
-                }),
+                Err(err) => {
+                    report.errors.push(ScanError {
+                        path: path.to_path_buf(),
+                        message: err.to_string(),
+                    });
+                    if err.is_timeout() {
+                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                        let count = match &stalled {
+                            Some((d, n)) if *d == dir => n + 1,
+                            _ => 1,
+                        };
+                        if count >= STALLED_DIR_LIMIT {
+                            report.errors.push(ScanError {
+                                path: dir,
+                                message: "pasta ignorada: os arquivos não respondem".into(),
+                            });
+                            walker.skip_current_dir();
+                            stalled = None;
+                        } else {
+                            stalled = Some((dir, count));
+                        }
+                    }
+                }
             }
         }
         ControlFlow::Continue(())

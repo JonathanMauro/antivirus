@@ -5,7 +5,7 @@ members = ["crates/tkv-core", "crates/tkv-cli", "app/src-tauri"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["THUGAS KILL VIRUS"]
+authors = ["TKV"]
 
 [workspace.dependencies]
 sha2 = "0.10"
@@ -19,6 +19,14 @@ tempfile = "3"
 rusqlite = { version = "0.32", features = ["bundled"] }
 goblin = { version = "0.9", default-features = false, features = ["std", "pe32", "pe64"] }
 yara-x = "1"
+
+# Build otimizada de compilação rápida, para ferramentas de desenvolvimento
+# (gerar datasets, medições). Uso: cargo build --profile fast -p tkv-cli
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
 
 [profile.release]
 opt-level = 3

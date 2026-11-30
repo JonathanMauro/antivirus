@@ -34,6 +34,25 @@ impl FileFacts {
     }
 }
 
+/// Indica se o arquivo é um "espaço reservado" de nuvem (OneDrive, etc.) ou
+/// está offline. Ler o conteúdo forçaria o download, ou pode bloquear
+/// indefinidamente, então a varredura pula esses arquivos.
+#[cfg(windows)]
+pub fn is_offline_placeholder(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    meta.file_attributes()
+        & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_offline_placeholder(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Acumulador incremental de hash, histograma e cabeçalho.
 struct Accumulator {
     hasher: Sha256,

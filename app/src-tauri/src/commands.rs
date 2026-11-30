@@ -1,8 +1,8 @@
 //! Comandos expostos à interface (chamados via `invoke` no JavaScript).
 //!
-//! Nesta fase o aplicativo executa as operações no próprio processo, com as
-//! permissões do usuário. Na Fase 3 elas migram para um serviço Windows e
-//! estes comandos passam a ser apenas clientes IPC desse serviço.
+//! O aplicativo executa as operações no próprio processo, com as permissões
+//! do usuário. A proteção em tempo real roda numa thread própria e continua
+//! ativa com a janela fechada (o app fica na bandeja do sistema).
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -12,15 +12,18 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tkv_core::storage::{ScanSummary, StoredDetection};
 use tkv_core::{
-    Database, Detection, Quarantine, QuarantineItem, ScanConfig, Scanner, SignatureDb, Verdict,
-    YaraRules,
+    AnomalyModel, Database, Detection, Quarantine, QuarantineItem, RealtimeMonitor, ScanConfig, ScanReport,
+    Scanner, SignatureDb, Verdict, YaraRules,
 };
 
 const KEY_AUTO_QUARANTINE: &str = "auto_quarantine";
 const KEY_MAX_FILE_SIZE_MB: &str = "max_file_size_mb";
+const KEY_REALTIME: &str = "realtime";
+const REALTIME_LABEL: &str = "Proteção em tempo real";
 const DEFAULT_MAX_FILE_SIZE_MB: u64 = 512;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
@@ -32,12 +35,21 @@ pub struct AppState {
     pub yara: Option<Arc<YaraRules>>,
     /// Erro de compilação das regras YARA, exibido no painel.
     pub yara_error: Option<String>,
+    pub anomaly: Option<Arc<AnomalyModel>>,
+    /// Erro ao carregar o modelo de IA, exibido no painel.
+    pub model_error: Option<String>,
     pub scanning: AtomicBool,
     pub cancel: Arc<AtomicBool>,
     pub sys: Mutex<System>,
+    pub realtime: Mutex<Option<RealtimeMonitor>>,
+    pub realtime_error: Mutex<Option<String>>,
 }
 
 impl AppState {
+    pub fn realtime_active(&self) -> bool {
+        self.realtime.lock().is_ok_and(|m| m.is_some())
+    }
+
     fn db(&self) -> Result<MutexGuard<'_, Database>, String> {
         self.db
             .lock()
@@ -45,12 +57,15 @@ impl AppState {
     }
 
     /// Scanner com assinaturas e regras YARA carregadas.
-    fn scanner(&self, config: ScanConfig) -> Scanner {
-        let scanner = Scanner::new(self.signatures.clone(), config);
-        match &self.yara {
-            Some(rules) => scanner.with_yara(rules.clone()),
-            None => scanner,
+    pub fn scanner(&self, config: ScanConfig) -> Scanner {
+        let mut scanner = Scanner::new(self.signatures.clone(), config);
+        if let Some(rules) = &self.yara {
+            scanner = scanner.with_yara(rules.clone());
         }
+        if let Some(model) = &self.anomaly {
+            scanner = scanner.with_anomaly_model(model.clone());
+        }
+        scanner
     }
 }
 
@@ -66,24 +81,53 @@ pub struct Status {
     signatures: usize,
     yara_rules: usize,
     yara_error: Option<String>,
+    ml_active: bool,
+    ml_trained_on: u64,
+    ml_error: Option<String>,
     quarantined: usize,
     last_scan: Option<ScanSummary>,
     data_dir: String,
     scanning: bool,
+    realtime_active: bool,
+    realtime_folders: usize,
+    realtime_files: u64,
+    realtime_detections: u64,
+    realtime_error: Option<String>,
 }
 
 #[tauri::command]
 pub fn get_status(state: State<'_, AppState>) -> Result<Status, String> {
+    let (realtime_active, realtime_folders, realtime_files, realtime_detections) = {
+        let guard = state.realtime.lock().map_err(|_| "monitor indisponível".to_string())?;
+        match guard.as_ref() {
+            Some(m) => (
+                true,
+                m.roots().len(),
+                m.stats().files_scanned.load(Ordering::Relaxed),
+                m.stats().detections.load(Ordering::Relaxed),
+            ),
+            None => (false, 0, 0, 0),
+        }
+    };
+    let realtime_error = state.realtime_error.lock().ok().and_then(|e| e.clone());
     let db = state.db()?;
     Ok(Status {
         version: env!("CARGO_PKG_VERSION"),
         signatures: state.signatures.len(),
         yara_rules: state.yara.as_ref().map_or(0, |r| r.len()),
         yara_error: state.yara_error.clone(),
+        ml_active: state.anomaly.is_some(),
+        ml_trained_on: state.anomaly.as_ref().map_or(0, |m| m.trained_on),
+        ml_error: state.model_error.clone(),
         quarantined: db.quarantine_items(false).map_err(err)?.len(),
         last_scan: db.recent_scans(1).map_err(err)?.into_iter().next(),
         data_dir: state.data_dir.display().to_string(),
         scanning: state.scanning.load(Ordering::SeqCst),
+        realtime_active,
+        realtime_folders,
+        realtime_files,
+        realtime_detections,
+        realtime_error,
     })
 }
 
@@ -119,7 +163,7 @@ impl Drop for ScanGuard<'_> {
 }
 
 /// Locais mais visados por malware em uma máquina de usuário.
-fn quick_scan_roots() -> Vec<PathBuf> {
+pub fn quick_scan_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
         for sub in ["Desktop", "Downloads", "Documents"] {
@@ -170,10 +214,11 @@ pub async fn start_scan(
     let _guard = ScanGuard(&state.scanning);
     state.cancel.store(false, Ordering::SeqCst);
 
-    let (auto_quarantine, max_mb) = {
-        let db = state.db()?;
-        read_settings(&db)?
-    };
+    let SettingsValues {
+        auto_quarantine,
+        max_file_size_mb: max_mb,
+        ..
+    } = read_settings(&*state.db()?)?;
     let scanner = state.scanner(ScanConfig {
         max_file_size: max_mb.saturating_mul(1024 * 1024),
         ..ScanConfig::default()
@@ -309,48 +354,171 @@ pub fn quarantine_delete(state: State<'_, AppState>, id: String) -> Result<Quara
 pub struct Settings {
     auto_quarantine: bool,
     max_file_size_mb: u64,
+    realtime: bool,
+    start_with_windows: bool,
     data_dir: String,
 }
 
-fn read_settings(db: &Database) -> Result<(bool, u64), String> {
-    let auto = db
-        .get_setting(KEY_AUTO_QUARANTINE)
+pub struct SettingsValues {
+    pub auto_quarantine: bool,
+    pub max_file_size_mb: u64,
+    pub realtime: bool,
+}
+
+fn flag(db: &Database, key: &str, default: bool) -> Result<bool, String> {
+    Ok(db
+        .get_setting(key)
         .map_err(err)?
         .map(|v| v != "false")
-        .unwrap_or(true);
-    let max = db
-        .get_setting(KEY_MAX_FILE_SIZE_MB)
-        .map_err(err)?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_MAX_FILE_SIZE_MB);
-    Ok((auto, max))
+        .unwrap_or(default))
+}
+
+pub fn read_settings(db: &Database) -> Result<SettingsValues, String> {
+    Ok(SettingsValues {
+        auto_quarantine: flag(db, KEY_AUTO_QUARANTINE, true)?,
+        max_file_size_mb: db
+            .get_setting(KEY_MAX_FILE_SIZE_MB)
+            .map_err(err)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_MAX_FILE_SIZE_MB),
+        realtime: flag(db, KEY_REALTIME, true)?,
+    })
 }
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
-    let (auto_quarantine, max_file_size_mb) = read_settings(&*state.db()?)?;
+    let v = read_settings(&*state.db()?)?;
     Ok(Settings {
-        auto_quarantine,
-        max_file_size_mb,
+        auto_quarantine: v.auto_quarantine,
+        max_file_size_mb: v.max_file_size_mb,
+        realtime: v.realtime,
+        start_with_windows: crate::autostart::is_enabled(),
         data_dir: state.data_dir.display().to_string(),
     })
 }
 
 #[tauri::command]
 pub fn save_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     auto_quarantine: bool,
     max_file_size_mb: u64,
+    realtime: bool,
+    start_with_windows: bool,
 ) -> Result<(), String> {
     if max_file_size_mb > 100_000 {
         return Err("tamanho máximo inválido".into());
     }
-    let db = state.db()?;
-    db.set_setting(KEY_AUTO_QUARANTINE, if auto_quarantine { "true" } else { "false" })
-        .map_err(err)?;
-    db.set_setting(KEY_MAX_FILE_SIZE_MB, &max_file_size_mb.to_string())
-        .map_err(err)?;
+    {
+        let db = state.db()?;
+        db.set_setting(KEY_AUTO_QUARANTINE, if auto_quarantine { "true" } else { "false" })
+            .map_err(err)?;
+        db.set_setting(KEY_MAX_FILE_SIZE_MB, &max_file_size_mb.to_string())
+            .map_err(err)?;
+        db.set_setting(KEY_REALTIME, if realtime { "true" } else { "false" })
+            .map_err(err)?;
+    }
+    if start_with_windows != crate::autostart::is_enabled() {
+        crate::autostart::set(start_with_windows)?;
+    }
+    // Reinicia o monitor para aplicar o novo limite de tamanho, ou desliga.
+    stop_realtime(&state);
+    if realtime {
+        start_realtime(&app)?;
+    }
     Ok(())
+}
+
+// ---------------------------------------------------------------- realtime
+
+#[derive(Serialize, Clone)]
+struct RealtimeEvent {
+    detection: Detection,
+    quarantined: bool,
+}
+
+pub fn stop_realtime(state: &AppState) {
+    // O `drop` do monitor encerra a thread de análise. Ele é feito fora do
+    // lock para a thread poder terminar o arquivo em andamento.
+    let old = state.realtime.lock().ok().and_then(|mut m| m.take());
+    drop(old);
+}
+
+/// Inicia a proteção em tempo real nas pastas da verificação rápida.
+pub fn start_realtime(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let settings = read_settings(&*state.db()?)?;
+    let scanner = state.scanner(ScanConfig {
+        max_file_size: settings.max_file_size_mb.saturating_mul(1024 * 1024),
+        ..ScanConfig::default()
+    });
+    let exclude = vec![state.data_dir.clone()];
+    let handle = app.clone();
+    let result = RealtimeMonitor::start(&quick_scan_roots(), exclude, scanner, move |det| {
+        on_realtime_detection(&handle, det)
+    });
+    let message = result.as_ref().err().map(|e| e.to_string());
+    if let Ok(mut e) = state.realtime_error.lock() {
+        e.clone_from(&message);
+    }
+    let monitor = result.map_err(err)?;
+    *state
+        .realtime
+        .lock()
+        .map_err(|_| "monitor indisponível".to_string())? = Some(monitor);
+    Ok(())
+}
+
+/// Registra a detecção no histórico, isola se configurado e avisa o usuário.
+fn on_realtime_detection(app: &AppHandle, det: Detection) {
+    let state = app.state::<AppState>();
+    let mut quarantined = false;
+    if let Ok(db) = state.db() {
+        let report = ScanReport {
+            files_scanned: 1,
+            bytes_scanned: det.size,
+            detections: vec![det.clone()],
+            ..ScanReport::default()
+        };
+        let _ = db.record_scan(REALTIME_LABEL, &report);
+        let auto = read_settings(&db).map(|s| s.auto_quarantine).unwrap_or(false);
+        if auto && det.verdict == Verdict::Malicious {
+            quarantined = state
+                .quarantine
+                .add(&db, &det.path, det.threat_name.as_deref(), det.risk_score)
+                .is_ok();
+        }
+    }
+
+    let file = det
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let threat = det.threat_name.as_deref().unwrap_or("ameaça");
+    let (title, body) = match (det.verdict, quarantined) {
+        (Verdict::Malicious, true) => (
+            "TKV: ameaça isolada",
+            format!("{file} ({threat}) foi movido para a quarentena."),
+        ),
+        (Verdict::Malicious, false) => (
+            "TKV: ameaça detectada",
+            format!("{file} ({threat}). Abra o TKV para decidir o que fazer."),
+        ),
+        _ => (
+            "TKV: arquivo suspeito",
+            format!("{file} (risco {}). Abra o TKV para ver os detalhes.", det.risk_score),
+        ),
+    };
+    // A notificação do Windows não rouba o foco e respeita o "Não perturbe".
+    let _ = app.notification().builder().title(title).body(body).show();
+    let _ = app.emit(
+        "realtime-detection",
+        RealtimeEvent {
+            detection: det,
+            quarantined,
+        },
+    );
 }
 
 // ----------------------------------------------------------------- metrics

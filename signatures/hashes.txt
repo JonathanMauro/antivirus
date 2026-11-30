@@ -1,4 +1,4 @@
-# THUGAS KILL VIRUS — base de assinaturas por hash
+# TKV — base de assinaturas por hash
 # Formato: <sha256>;<nome-da-ameaça>
 # Linhas iniciadas com '#' são comentários.
 #

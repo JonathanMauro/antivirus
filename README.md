@@ -1,4 +1,6 @@
-# THUGAS KILL VIRUS
+# TKV Antivírus
+
+<p align="center"><img src="app/app-icon.png" width="128" alt="TKV"></p>
 
 Antivírus para Windows com arquitetura modular: núcleo em Rust, interface em Tauri e camada de IA em Python.
 Os requisitos completos estão em [Projeto_Antivirus_Requisitos_e_Arquitetura.txt](Projeto_Antivirus_Requisitos_e_Arquitetura.txt).
@@ -6,11 +8,12 @@ Os requisitos completos estão em [Projeto_Antivirus_Requisitos_e_Arquitetura.tx
 ## Estrutura
 
 ```
-crates/tkv-core/   Núcleo: SHA-256, entropia, assinaturas, heurísticas, scanner
-crates/tkv-cli/    CLI "tkv" para testar o motor
+crates/tkv-core/   Núcleo: SHA-256, PE, YARA, heurísticas, IA, scanner, tempo real
+crates/tkv-cli/    CLI "tkv" para testar o motor e gerar o dataset da IA
 app/               Aplicativo desktop Tauri (ver app/README.md)
-ml/                IA: extração de atributos (pefile) e Isolation Forest
-rules/yara/        Regras YARA (Fase 2)
+ml/                Treino do modelo de IA (Isolation Forest, scikit-learn)
+models/            Modelo treinado, incluído no instalador
+rules/yara/        Regras YARA
 signatures/        Base de assinaturas por hash
 ```
 
@@ -40,20 +43,28 @@ cargo run -p tkv-cli -- quarantine add arquivo.exe
 cargo run -p tkv-cli -- quarantine restore <id> [--overwrite]
 cargo run -p tkv-cli -- quarantine delete <id>
 
-# IA
+# IA (ver seção "Inteligência artificial")
+cargo run -p tkv-cli -- features C:\Windows\System32 "C:\Program Files" -o ml\data\limpos.csv
 cd ml
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 pytest
-python -m tkv_ml.features C:\Windows\System32 data\limpos.csv
-python -m tkv_ml.anomaly train data\limpos.csv models\iforest.joblib
+python -m tkv_ml.train data\limpos.csv ..\models\anomaly_v1.json
+
+# Aplicativo
+cd app
+npm install
+npm run dev        # desenvolvimento
+npm run build      # instalador em target\release\bundle\nsis
 ```
 
 ## Dados locais
 
-Os dados ficam em `%LOCALAPPDATA%\ThugasKillVirus`, ou no diretório indicado em `--data-dir`:
+Os dados ficam em `%LOCALAPPDATA%\TKV`, ou no diretório indicado em `--data-dir`. Uma pasta antiga `%LOCALAPPDATA%\ThugasKillVirus` é renomeada automaticamente.
 
 - `tkv.db`: banco SQLite com as varreduras, as detecções, a quarentena e as configurações.
+- `models\anomaly_v1.json` (opcional): modelo de IA próprio, com prioridade sobre o do instalador.
+- `rules\*.yar` (opcional): regras YARA próprias.
 - `quarantine\<id>.qtn`: arquivos isolados. O conteúdo é cifrado com XOR, o que impede que sejam executados ou detectados de novo. Na restauração, o SHA-256 é conferido.
 
 Ao usar `--quarantine`, só os arquivos **maliciosos** (assinatura confirmada) são isolados automaticamente. Os **suspeitos** (detectados só por heurística) aparecem no relatório e podem ser isolados manualmente com `quarantine add`.
@@ -64,7 +75,7 @@ O veredito segue esta ordem de prioridade:
 
 1. **Assinatura por hash (SHA-256):** **malicioso**, com risco 100.
 2. **Regra YARA marcada como `malicious = true`:** **malicioso**, com risco 100.
-3. **Soma das pontuações** das heurísticas e das demais regras YARA: 40 pontos ou mais classificam o arquivo como **suspeito**.
+3. **Soma das pontuações** das heurísticas, das demais regras YARA e da IA: 40 pontos ou mais classificam o arquivo como **suspeito**.
 
 Cada detecção recebe uma **categoria**: teste, cavalo de Troia, ransomware, worm, backdoor, spyware, adware, programa indesejado, ferramenta de ataque, exploit, downloader ou genérico.
 
@@ -84,6 +95,7 @@ Cada detecção recebe uma **categoria**: teste, cavalo de Troia, ransomware, wo
 | Seção gravável e executável | 15 |
 | Executável sem funções importadas / com até 3 | 15 / 10 |
 | PE sem extensão | 10 |
+| IA: estrutura anômala em relação a executáveis legítimos | 20 |
 
 Arquivos de até 64 MB passam por análise profunda (estrutura PE e YARA). Arquivos maiores recebem só a verificação de hash e de cabeçalho.
 
@@ -98,8 +110,38 @@ Os testes automatizados cobrem os dois casos.
 
 As assinaturas aceitam um terceiro campo opcional com a categoria: `<sha256>;<nome>;<categoria>`.
 
+## Inteligência artificial
+
+A IA é uma camada **complementar**: sozinha, ela soma 20 pontos e nunca chega aos 40 que tornam um arquivo suspeito. Ela só pesa quando reforça outros sinais.
+
+- **Modelo:** *Isolation Forest* (scikit-learn), treinado somente com executáveis legítimos. Ele aprende como é um PE "normal" e aponta os que fogem do padrão.
+- **Atributos:** 20, extraídos **pelo próprio Rust** (`tkv features`): tamanho, entropia, seções, importações, assinatura digital, .NET, ponto de entrada, empacotador etc. O mesmo código gera o dataset e analisa os arquivos, então treino e uso nunca divergem.
+- **Exportação:** as árvores vão para JSON (`models/anomaly_v1.json`) e o Rust calcula a pontuação sem Python. O arquivo traz amostras de conferência; o Rust se recusa a carregar o modelo se não reproduzir as pontuações do scikit-learn com precisão de 1e-9.
+- **Modelo atual:** __MODEL_STATS__
+
+## Proteção em tempo real
+
+O aplicativo monitora Downloads, Área de Trabalho, Documentos, Temp e a pasta Inicializar. Todo arquivo criado, alterado ou renomeado é analisado assim que para de ser gravado (1,2 s sem escrita). Um download grande é analisado uma única vez, ao terminar.
+
+- Detecções viram uma notificação do Windows, que não rouba o foco, e entram no Histórico como "Proteção em tempo real".
+- Arquivos **maliciosos** são isolados automaticamente se a opção estiver ligada. Os **suspeitos** são só relatados (modo de observação).
+- Fechar a janela mantém o TKV na bandeja do sistema com a proteção ativa. Para encerrar, use **Sair** no ícone da bandeja.
+- A opção "Iniciar com o Windows" cria uma entrada em `HKCU\...\Run` e abre o app direto na bandeja.
+- Arquivos que só existem na nuvem (OneDrive) são ignorados, para não forçar o download.
+
+## Aparência
+
+Modo claro (branco, azul e cinza, com detalhes pretos) e modo noturno (preto, azul e cinza, com detalhes brancos). Para alternar, use o botão na barra lateral ou **Configurações → Aparência**. A escolha fica salva.
+
+## Próximos passos
+
+- **Serviço Windows:** mover o motor para um serviço (LocalSystem) com IPC para a interface, para proteger também quando ninguém estiver logado e analisar pastas protegidas.
+- **Monitoramento de processos** e, em ambiente controlado, estudo de um minifiltro de kernel.
+- **Random Forest** supervisionado, quando houver um dataset rotulado de malware obtido com segurança (VM isolada).
+- **Atualização assinada** de assinaturas, regras e modelos; proteção contra adulteração.
+
 ## Segurança no desenvolvimento
 
 - Teste malware real **somente** em uma máquina virtual isolada.
-- Para validar a detecção, use o arquivo **EICAR**. Os testes automatizados o montam em memória e nunca o gravam em disco.
+- Para validar a detecção, use o arquivo **EICAR**. Os testes automatizados o montam em memória e nunca o gravam em disco (o Windows Defender o apagaria na hora).
 - Nunca versione amostras. As pastas `samples/` e `quarantine/` estão no `.gitignore`.

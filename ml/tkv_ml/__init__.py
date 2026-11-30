@@ -1,1 +1,1 @@
-"""Camada de IA do THUGAS KILL VIRUS: extração de atributos e modelos."""
+"""Camada de IA do TKV: extração de atributos e modelos."""

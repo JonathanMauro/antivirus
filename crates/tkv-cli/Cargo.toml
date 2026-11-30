@@ -1,6 +1,6 @@
 [package]
 name = "tkv-cli"
-description = "Linha de comando do THUGAS KILL VIRUS (testes do motor)."
+description = "Linha de comando do TKV (testes do motor)."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -13,3 +13,4 @@ path = "src/main.rs"
 tkv-core = { path = "../tkv-core" }
 clap.workspace = true
 serde_json.workspace = true
+walkdir.workspace = true

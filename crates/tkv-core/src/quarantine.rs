@@ -8,7 +8,7 @@
 //!
 //! O XOR **não é criptografia forte**. Ele serve para que o arquivo isolado não
 //! possa ser executado por engano e não seja detectado de novo (pelo próprio
-//! THUGAS ou por outro antivírus). A chave deriva do id do item.
+//! TKV ou por outro antivírus). A chave deriva do id do item.
 //!
 //! Ordem das operações em `add` (para nunca perder o arquivo):
 //! 1. grava a cópia cifrada e faz `fsync`;
