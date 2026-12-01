@@ -10,6 +10,9 @@ Os requisitos completos estão em [Projeto_Antivirus_Requisitos_e_Arquitetura.tx
 ```
 crates/tkv-core/   Núcleo: SHA-256, PE, YARA, heurísticas, IA, scanner, tempo real
 crates/tkv-cli/    CLI "tkv" para testar o motor e gerar o dataset da IA
+crates/tkv-vpn/    VPN: cliente da API, latência, pontuação, failover e protocolo IPC
+crates/tkv-vpnsvc/ VPN: serviço Windows (WireGuardNT, DNS, Kill Switch via WFP)
+vpn/               VPN: API de gerenciamento, agente dos nós e instaladores (ver vpn/README.md)
 app/               Aplicativo desktop Tauri (ver app/README.md)
 ml/                Treino do modelo de IA (Isolation Forest, scikit-learn)
 models/            Modelo treinado, incluído no instalador
@@ -128,6 +131,35 @@ O aplicativo monitora Downloads, Área de Trabalho, Documentos, Temp e a pasta I
 - Fechar a janela mantém o TKV na bandeja do sistema com a proteção ativa. Para encerrar, use **Sair** no ícone da bandeja.
 - A opção "Iniciar com o Windows" cria uma entrada em `HKCU\...\Run` e abre o app direto na bandeja.
 - Arquivos que só existem na nuvem (OneDrive) são ignorados, para não forçar o download.
+
+## VPN
+
+Túnel WireGuard integrado ao app, com servidores próprios gerenciados por uma API. A parte de servidor (API, agente dos nós e instalação no Ubuntu) está em [vpn/README.md](vpn/README.md).
+
+```
+ App TKV (usuário) ──named pipe──▶ tkv-vpnsvc (SYSTEM) ──▶ WireGuardNT + filtros WFP
+      │                                  └─ chave privada (DPAPI, nunca sai do serviço)
+      └──HTTPS (CA própria)──▶ API ──▶ lista de servidores, métricas, config do túnel
+```
+
+- **Modo manual:** escolha o servidor na lista (país, cidade, latência, carga, estabilidade). Servidores indisponíveis não podem ser escolhidos, e o motivo aparece na lista.
+- **Modo automático:** mede a latência (TCP na porta de probe de cada nó), descarta offline e fora dos requisitos e calcula uma nota com as métricas normalizadas: latência 35%, carga 30%, banda livre 20% e estabilidade 15%, mais um bônus opcional para o país preferido. Depois conecta ao melhor e verifica o túnel (handshake e IP de saída visto pela API).
+- **Failover e reconexão:** se o túnel cai (sem handshake por 3 min ou servidor offline na API), tenta o próximo candidato com espera crescente. Um servidor que falhou fica de fora por 30 s, 1 min, 2 min… até 10 min.
+- **Sem trocas desnecessárias:** a troca por desempenho é opcional e exige 10 min no servidor atual, 15 min desde a última troca e ganho de pelo menos 0,15 na nota. O usuário é avisado por notificação.
+- **Kill Switch:** filtros WFP bloqueiam todo tráfego fora do túnel, exceto a própria infraestrutura da VPN (API e portas dos nós), DHCP/NDP e, opcionalmente, a rede local. Os filtros entram em transação **antes** de o túnel subir, ficam ativos durante reconexões e só saem quando o usuário desconecta. A sessão WFP é dinâmica: se o serviço morrer, o Windows remove os filtros (não deixa o PC sem internet).
+- **DNS e IPv6:** DNS do adaptador apontando para o unbound do nó; porta 53 bloqueada para qualquer outro destino; IPv6 fora do túnel bloqueado.
+- **Chaves e credenciais:** a chave privada é gerada no serviço, cifrada com DPAPI (conta SYSTEM) numa pasta acessível só a SYSTEM/Administradores. O token da API fica cifrado com DPAPI do usuário. A senha nunca é salva.
+
+```powershell
+cd app
+npm run vpnsvc                                         # compila o serviço (debug)
+# Terminal de ADMINISTRADOR, na raiz do projeto:
+powershell -ExecutionPolicy Bypass -File scripts\fetch-wireguard-nt.ps1
+copy app\src-tauri\bin\wireguard.dll target\debug\
+target\debug\tkv-vpnsvc.exe install                    # ou: console (primeiro plano)
+```
+
+O instalador (`npm run build`) já inclui o serviço e o `wireguard.dll` e registra o serviço `TKVVpn`. Por isso ele agora instala para todos os usuários e pede administrador.
 
 ## Aparência
 

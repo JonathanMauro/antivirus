@@ -5981,6 +5981,7 @@ checksum = "6847a2bf223d67c916a25d5fb8d197fc1c7c3205421e05d50f3373e092034146"
 name = "tkv-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "sysinfo",
@@ -5990,6 +5991,9 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tkv-core",
+ "tkv-vpn",
+ "tokio",
+ "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]
 

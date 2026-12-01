@@ -5,8 +5,9 @@
   "description": "Interface gráfica do TKV (Tauri).",
   "scripts": {
     "dev": "tauri dev",
-    "build": "tauri build",
-    "tauri": "tauri"
+    "build": "cargo build --release -p tkv-vpnsvc && powershell -ExecutionPolicy Bypass -File ../scripts/fetch-wireguard-nt.ps1 && tauri build",
+    "tauri": "tauri",
+    "vpnsvc": "cargo build -p tkv-vpnsvc"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

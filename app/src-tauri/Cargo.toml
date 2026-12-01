@@ -10,6 +10,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tkv-core = { path = "../../crates/tkv-core" }
+tkv-vpn = { path = "../../crates/tkv-vpn" }
+tokio = { version = "1", features = ["sync", "time"] }
+base64 = "0.22"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"

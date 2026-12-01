@@ -8,6 +8,8 @@ app/
   src-tauri/
     src/main.rs        Inicialização: banco, quarentena, assinaturas
     src/commands.rs    Comandos chamados pela interface (invoke)
+    src/vpn.rs         VPN: sessão com a API, controlador e comandos vpn_*
+    windows/hooks.nsh  Instalador: serviço da VPN e wireguard.dll
     tauri.conf.json    Janela, CSP e empacotamento (instalador NSIS)
     capabilities/      Permissões da janela
   app-icon.png         Ícone-fonte (gerar os tamanhos: npx tauri icon app-icon.png)
@@ -29,6 +31,7 @@ npm run build        # gera o instalador em target\release\bundle\nsis\
 - **Histórico:** todas as verificações, com os detalhes e os motivos de cada detecção.
 - **Quarentena:** restaurar ou excluir arquivos, sempre com confirmação.
 - **Configurações:** isolamento automático e tamanho máximo de arquivo.
+- **VPN:** painel (status, IP público e de saída, servidor, velocidade, tempo conectado), lista de servidores (latência, carga, estabilidade, favoritos), configurações (modo manual/automático, reconexão, failover, Kill Switch, DNS/IPv6) e conta.
 - **Barra lateral:** uso de CPU e memória do aplicativo e do sistema.
 
 ## Segurança

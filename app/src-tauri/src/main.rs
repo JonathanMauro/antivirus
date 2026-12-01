@@ -3,6 +3,7 @@
 
 mod autostart;
 mod commands;
+mod vpn;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -75,6 +76,9 @@ fn main() {
 
             let realtime_enabled = commands::read_settings(&db).map(|s| s.realtime).unwrap_or(true);
 
+            app.manage(vpn::VpnState::new(data_dir.clone()));
+            vpn::init(app.handle());
+
             app.manage(AppState {
                 data_dir,
                 db: Mutex::new(db),
@@ -106,7 +110,11 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // Não deixa túnel nem Kill Switch ativos sem o app para monitorá-los.
+                        vpn::shutdown(app);
+                        app.exit(0)
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -133,9 +141,9 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Com a proteção em tempo real ligada, fechar a janela só a esconde.
+            // Com a proteção em tempo real ou a VPN ligada, fechar a janela só a esconde.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<AppState>().realtime_active() {
+                if window.state::<AppState>().realtime_active() || window.state::<vpn::VpnState>().active() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -154,6 +162,16 @@ fn main() {
             commands::get_settings,
             commands::save_settings,
             commands::metrics,
+            vpn::vpn_info,
+            vpn::vpn_read_ca,
+            vpn::vpn_login,
+            vpn::vpn_logout,
+            vpn::vpn_servers,
+            vpn::vpn_connect,
+            vpn::vpn_disconnect,
+            vpn::vpn_status,
+            vpn::vpn_save_settings,
+            vpn::vpn_toggle_favorite,
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o TKV");

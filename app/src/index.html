@@ -35,6 +35,11 @@
         Quarentena
         <span class="badge hidden" id="nav-q-badge">0</span>
       </button>
+      <button class="nav-item" data-page="vpn">
+        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m6.93 6h-2.95a15.7 15.7 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8M12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96M4.26 14a8.2 8.2 0 0 1 0-4h3.38a16.5 16.5 0 0 0 0 4zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A8 8 0 0 1 5.08 16m2.95-8H5.08a8 8 0 0 1 4.33-3.56A15.7 15.7 0 0 0 8.03 8M12 19.96A14 14 0 0 1 10.09 16h3.82A14 14 0 0 1 12 19.96M14.34 14H9.66a14.7 14.7 0 0 1 0-4h4.68a14.7 14.7 0 0 1 0 4m.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56M16.36 14a16.5 16.5 0 0 0 0-4h3.38a8.2 8.2 0 0 1 0 4z"/></svg>
+        VPN
+        <span class="nav-dot hidden" id="nav-vpn-dot"></span>
+      </button>
       <button class="nav-item" data-page="settings">
         <svg viewBox="0 0 24 24"><path d="M19.14 12.94a7.1 7.1 0 0 0 0-1.88l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7 7 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.47.41l-.36 2.54a7.4 7.4 0 0 0-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58a7 7 0 0 0 0 1.88l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54a7 7 0 0 0 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2"/></svg>
         Configurações
@@ -194,6 +199,230 @@
       </div>
     </section>
 
+    <!-- VPN -->
+    <section class="page" id="page-vpn">
+      <header class="page-header">
+        <h1>VPN</h1>
+        <div class="segmented hidden" id="vpn-tabs">
+          <button type="button" data-vpn-tab="home" class="active">Painel</button>
+          <button type="button" data-vpn-tab="servers">Servidores</button>
+          <button type="button" data-vpn-tab="settings">Configurações</button>
+          <button type="button" data-vpn-tab="account">Conta</button>
+        </div>
+      </header>
+
+      <div class="notice warn hidden" id="vpn-service-warn">
+        <strong>Serviço da VPN indisponível.</strong>
+        <span id="vpn-service-msg"></span>
+        O serviço <code>TKVVpn</code> é instalado junto com o TKV (exige administrador). Em desenvolvimento:
+        <code>tkv-vpnsvc install</code> num terminal de administrador.
+      </div>
+
+      <!-- Entrar -->
+      <div class="panel hidden" id="vpn-login">
+        <div class="result-title">Entrar na sua conta da VPN</div>
+        <p class="setting-desc">Use o endereço da sua API de gerenciamento e a CA gerada na instalação do servidor (<code>/etc/tkv-api/tls/ca.pem</code>). A senha não é salva: o app guarda só um token de sessão, cifrado para o seu usuário do Windows.</p>
+        <div class="form-grid">
+          <label>Endereço da API<input class="input wide" id="vl-url" placeholder="https://203.0.113.10:8443" spellcheck="false"></label>
+          <label>Certificado da CA (PEM)
+            <textarea class="input wide mono" id="vl-ca" rows="5" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+          </label>
+          <div><button class="btn ghost small" id="vl-ca-file" type="button">Carregar arquivo .pem…</button></div>
+          <label>E-mail<input class="input wide" id="vl-email" type="email" autocomplete="username"></label>
+          <label>Senha<input class="input wide" id="vl-pass" type="password" autocomplete="current-password"></label>
+        </div>
+        <div class="settings-actions"><button class="btn primary" id="vl-submit">Entrar</button></div>
+      </div>
+
+      <!-- Painel -->
+      <div class="vpn-tab hidden" id="vpn-tab-home">
+        <div class="hero vpn-hero" id="vpn-hero" data-phase="disconnected">
+          <button class="vpn-power" id="vpn-power" title="Conectar / desconectar">
+            <svg viewBox="0 0 24 24"><path d="M13 3h-2v10h2zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12a7 7 0 1 1-11.42-5.42L6.17 5.17A8.93 8.93 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83"/></svg>
+          </button>
+          <div class="hero-text">
+            <h2 id="vpn-title">Desconectado</h2>
+            <p id="vpn-sub">Seu tráfego não está passando pela VPN.</p>
+            <div class="hero-actions">
+              <button class="btn primary" id="vpn-connect-auto">Conectar ao melhor servidor</button>
+              <button class="btn ghost" data-vpn-goto="servers">Escolher servidor</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="notice hidden" id="vpn-switch-notice"></div>
+        <div class="notice warn hidden" id="vpn-error"></div>
+
+        <div class="cards">
+          <div class="card">
+            <div class="card-label">Servidor</div>
+            <div class="card-value" id="vc-server">–</div>
+            <div class="card-foot" id="vc-server-foot"></div>
+          </div>
+          <div class="card">
+            <div class="card-label">IP público</div>
+            <div class="card-value mono-value" id="vc-public-ip">–</div>
+            <div class="card-foot">sem a VPN</div>
+          </div>
+          <div class="card">
+            <div class="card-label">IP de saída da VPN</div>
+            <div class="card-value mono-value" id="vc-exit-ip">–</div>
+            <div class="card-foot" id="vc-exit-foot">como os sites veem você</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Tempo conectado</div>
+            <div class="card-value" id="vc-uptime">–</div>
+            <div class="card-foot" id="vc-handshake"></div>
+          </div>
+          <div class="card">
+            <div class="card-label">Download</div>
+            <div class="card-value" id="vc-down">–</div>
+            <div class="card-foot" id="vc-down-total"></div>
+          </div>
+          <div class="card">
+            <div class="card-label">Upload</div>
+            <div class="card-value" id="vc-up">–</div>
+            <div class="card-foot" id="vc-up-total"></div>
+          </div>
+          <div class="card">
+            <div class="card-label">Kill Switch</div>
+            <div class="card-value" id="vc-ks">–</div>
+            <div class="card-foot" id="vc-ks-foot"></div>
+          </div>
+          <div class="card">
+            <div class="card-label">Modo</div>
+            <div class="card-value" id="vc-mode">–</div>
+            <div class="card-foot" id="vc-mode-foot"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Servidores -->
+      <div class="vpn-tab hidden" id="vpn-tab-servers">
+        <div class="panel">
+          <div class="toolbar">
+            <select class="input" id="vs-country"><option value="">Todos os países</option></select>
+            <label class="toggle-inline"><input type="checkbox" id="vs-fav-only"> Só favoritos</label>
+            <span class="spacer"></span>
+            <button class="btn ghost small" id="vs-refresh">Medir latência</button>
+            <button class="btn primary small" id="vs-auto">Conectar ao melhor</button>
+          </div>
+          <table class="table servers">
+            <thead>
+              <tr><th></th><th>Servidor</th><th>Local</th><th class="num">Latência</th><th>Carga</th><th class="num">Estabilidade</th><th>Estado</th><th></th></tr>
+            </thead>
+            <tbody id="vs-body"></tbody>
+          </table>
+          <div class="empty hidden" id="vs-empty">Nenhum servidor cadastrado.</div>
+          <p class="setting-desc" id="vs-note"></p>
+        </div>
+      </div>
+
+      <!-- Configurações -->
+      <div class="vpn-tab hidden" id="vpn-tab-settings">
+        <div class="panel settings">
+          <div class="setting">
+            <div>
+              <div class="setting-title">Seleção de servidor</div>
+              <div class="setting-desc">Automática: escolhe pelo menor ping, menor carga, maior banda livre e estabilidade. Manual: usa sempre o servidor escolhido na lista.</div>
+            </div>
+            <div class="segmented" id="vss-mode">
+              <button type="button" data-mode="automatic">Automática</button>
+              <button type="button" data-mode="manual">Manual</button>
+            </div>
+          </div>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Lembrar o servidor escolhido</div>
+              <div class="setting-desc">No modo manual, o botão de conectar usa o último servidor escolhido.</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-remember">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Reconexão automática</div>
+              <div class="setting-desc">Se o túnel cair, tenta reconectar com espera crescente (2 s, 5 s, 15 s, 30 s, 60 s).</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-reconnect">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Trocar de servidor em caso de falha</div>
+              <div class="setting-desc">Modo automático: se o servidor cair, conecta ao próximo melhor. Desligado: insiste no mesmo servidor.</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-failover">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Trocar para um servidor bem melhor</div>
+              <div class="setting-desc">Modo automático: só troca após 10 min no servidor atual, com 15 min entre trocas e ganho de pelo menos 15% na nota. <strong>A troca reinicia o túnel e pode derrubar downloads e chamadas em andamento.</strong></div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-autoswitch">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Kill Switch</div>
+              <div class="setting-desc">Com a VPN ligada (inclusive reconectando), bloqueia todo tráfego fora do túnel. Só a própria infraestrutura da VPN continua acessível. Desligue a VPN para liberar a internet.</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-killswitch">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Permitir rede local com o Kill Switch</div>
+              <div class="setting-desc">Mantém acesso a impressoras, NAS e outros dispositivos da sua rede (10.x, 172.16–31.x, 192.168.x).</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-lan">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Proteção contra vazamento de DNS</div>
+              <div class="setting-desc">Consultas DNS só vão para o DNS do túnel (servidor sem registro de consultas).</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-dns">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Proteção contra vazamento de IPv6</div>
+              <div class="setting-desc">Bloqueia IPv6 que não passe pelo túnel.</div>
+            </div>
+            <input type="checkbox" class="switch" id="vss-ipv6">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">País preferido</div>
+              <div class="setting-desc">No modo automático, dá vantagem a servidores deste país (código de 2 letras, ex.: BR). Vazio = sem preferência.</div>
+            </div>
+            <input class="input input-cc" id="vss-country" maxlength="2">
+          </label>
+          <label class="setting">
+            <div>
+              <div class="setting-title">Latência máxima aceitável</div>
+              <div class="setting-desc">Servidores acima deste ping (ms) não são escolhidos no modo automático.</div>
+            </div>
+            <input type="number" class="input" id="vss-maxlat" min="20" max="2000">
+          </label>
+          <div class="settings-actions">
+            <button class="btn primary" id="vss-save">Salvar</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="result-title">Protocolo e conexão</div>
+          <dl class="kv" id="vss-proto"></dl>
+        </div>
+      </div>
+
+      <!-- Conta -->
+      <div class="vpn-tab hidden" id="vpn-tab-account">
+        <div class="panel">
+          <dl class="kv" id="va-info"></dl>
+          <div class="settings-actions">
+            <button class="btn danger" id="va-logout">Sair da conta</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- CONFIGURAÇÕES -->
     <section class="page" id="page-settings">
       <header class="page-header">
@@ -263,5 +492,6 @@
   </dialog>
 
   <script src="main.js"></script>
+  <script src="vpn.js"></script>
 </body>
 </html>

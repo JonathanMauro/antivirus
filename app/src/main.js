@@ -141,6 +141,7 @@ function showPage(name) {
   if (name === "history") loadHistory();
   if (name === "quarantine") loadQuarantine();
   if (name === "settings") loadSettings();
+  if (name === "vpn") vpnOpen();
 }
 
 document.querySelectorAll(".nav-item").forEach((b) =>
